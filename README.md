@@ -37,6 +37,27 @@ Plans, prices and limits live in one place: [`src/lib/plans.ts`](src/lib/plans.t
 
 ---
 
+## Architecture
+
+```mermaid
+flowchart LR
+    B["Browser<br/>React 19 pages"] -->|"fetch /api/*"| R["Next.js route handlers<br/>src/app/api"]
+    R --> V["zod schemas<br/>src/lib/validation.ts"]
+    R --> A["requireUser / requireAdmin<br/>NextAuth JWT + role read from DB"]
+    R --> L["Rate limit + plan quota<br/>rate-limit.ts, usage.ts"]
+    R --> X["Material extraction<br/>PDF, DOCX, ZIP, safe URL fetch"]
+    R --> AI{"LLM provider<br/>src/lib/ai.ts"}
+    AI -->|"GROQ_API_KEY set"| G["Groq API<br/>model fallback list"]
+    AI -->|"DEMO_MODE / no key"| M["Offline mock<br/>ai-mock.ts"]
+    A --> P[("PostgreSQL<br/>Prisma 6")]
+    L --> P
+    R --> P
+```
+
+A request is validated, authenticated and checked against the shared rate limit and the monthly quota (both in Postgres) before any AI call. Spaced-repetition scheduling, streaks and plan expiry are plain functions in `src/lib` with unit tests. `/api/health` is a liveness check; `/api/ready` also checks the database and required settings.
+
+---
+
 ## Local development
 
 Requirements: Node.js 20+.
@@ -125,7 +146,9 @@ npm run test:db               # rate limit across requests, quota under parallel
 npx playwright install chromium && npm run test:e2e
 ```
 
-The browser tests seed the demo accounts, start the app (`npm run dev`, or the production build when `CI=true`) with `LLM_PROVIDER=mock`, and need no API key. GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs lint, typecheck, all three suites and a production build against a Postgres service on every pull request and push to `main`.
+The browser tests seed the demo accounts, start the app (`npm run dev`, or the production build when `CI=true`) with `LLM_PROVIDER=mock`, and need no API key. GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs lint, typecheck, all three suites and a production build against a Postgres service on every pull request and every push to `main` or `demo-ready`, plus a gitleaks secret scan of the full git history.
+
+Last measured run (2026-12-07, local, Postgres 16): unit 34 passed, unit + database 55 passed, Playwright 7 passed.
 
 ---
 
@@ -133,17 +156,17 @@ The browser tests seed the demo accounts, start the app (`npm run dev`, or the p
 
 ### Vercel
 
-On Vercel the build runs `vercel-build` (`prisma generate && prisma migrate deploy && next build`), so every deploy applies pending migrations before going live. AI routes allow up to 60 s.
+On Vercel the build runs `vercel-build` (set in [`vercel.json`](vercel.json)) (`prisma generate && prisma migrate deploy && next build`), so every deploy applies pending migrations before going live. AI routes allow up to 60 s.
 
 1. **Import the repo** in Vercel (Add New → Project). Framework: Next.js; leave build settings at their defaults.
-2. **Add a database**: Project → Storage → Create Database → Neon (or Prisma Postgres) → connect it to all environments. This adds `DATABASE_URL` (pooled) automatically.
+2. **Add a database**: Project → Storage → Create Database → Neon (or Prisma Postgres; Render Postgres also works, see `.env.example`) → connect it to all environments. This adds `DATABASE_URL` (pooled) automatically.
 3. **Add environment variables** (Project → Settings → Environment Variables):
    - `DIRECT_URL`: the database's unpooled/direct URL (Neon adds it as `DATABASE_URL_UNPOOLED`; copy that value)
    - `NEXTAUTH_SECRET`: output of `openssl rand -base64 32`
    - `NEXTAUTH_URL`: the production URL, e.g. `https://your-app.vercel.app`
    - `GROQ_API_KEY`, `APP_TIMEZONE`, and the `NEXT_PUBLIC_PAYMENT_*` values
 4. **Deploy** (Deployments → Redeploy after adding variables).
-5. **Check** `https://your-app.vercel.app/api/health`. It should return `"ok": true` and `"database": "ok"`; `not_migrated` means the migration step didn't run, `unreachable` means a wrong database URL.
+5. **Check** `https://your-app.vercel.app/api/ready`. It should return `"ok": true` and `"database": "ok"`; `not_migrated` means the migration step didn't run, `unreachable` means a wrong database URL.
 6. **Create the admin** from your machine with the production URLs in `.env`: `npm run admin:create` (with `ADMIN_EMAIL`/`ADMIN_PASSWORD` set), then remove `ADMIN_PASSWORD`.
 
 ### Docker
@@ -159,7 +182,7 @@ Set the same variables, run `npm run db:deploy` against the production database,
 - The app is stateless; run as many instances as needed. Sessions are JWTs.
 - **Plan limits** are enforced in Postgres, so they hold across instances.
 - **Rate limits** (sign-in 10/15 min per email, sign-up 5/hour per IP, AI 30/hour per user) are stored in Postgres (`RateLimit` table, one atomic upsert per check), so every instance sees the same counts and no Redis is needed. If the table cannot be reached the check allows the request rather than blocking sign-in. Expired rows are harmless; delete them occasionally with `pruneRateLimits()` ([`src/lib/rate-limit.ts`](src/lib/rate-limit.ts)).
-- AI calls are the slow, costly part (10–60 s). Long requests need a host timeout of at least 60 s.
+- AI calls are the slow, costly part. The AI routes set `maxDuration = 60`, so the host must allow requests of at least 60 s.
 
 ---
 
