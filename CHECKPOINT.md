@@ -31,3 +31,33 @@ Branch `demo-ready`. Verified on Windows 11, Node 24.13, Docker 29.8 (Postgres 1
 | `curl /api/admin/users` (signed out) | 401 |
 
 Change in this checkpoint: `vitest.config.mts` uses `import.meta.dirname` (silences the native config loader warning).
+
+## checkpoint-3: deployable and documented (2026-12-07)
+
+| Item | State |
+|---|---|
+| Health endpoints | `/api/health` (liveness) and `/api/ready` (database reachable and migrated, required settings present). Both already existed; verified against the compose stack. |
+| CI with secret scan | `.github/workflows/ci.yml`: job `secret-scan` (gitleaks 8.21.2 over the full history) and job `test` (lint, typecheck, unit, migrations, database tests, build, Playwright). Now also runs on pushes to `demo-ready`. `actionlint` clean. |
+| `DEMO.md` | Demo script (already there) plus 10 interview Q&As, each checked against the code and tests. |
+| README | Mermaid architecture diagram (renders with mermaid-cli); `/api/ready` named as the deploy check; the unmeasured "10–60 s" AI timing removed; only measured test counts. |
+| Vercel config | `vercel.json` (framework, `npm ci`, `npm run vercel-build` = generate + `migrate deploy` + build). Neon and Render Postgres URLs documented in `.env.example`. |
+| Playwright smoke test | `e2e/app.spec.ts`, 7 tests, already present and passing; runs in CI. |
+| Removed | `BRAND_MESSAGING.md`, `PITCH_ONE_PAGE.md`, `PITCH_VARIATIONS.md`, `SALES_PITCH.md`: they quoted results that were never measured (retention gains, user counts, beta ratings). Recoverable from git history. |
+
+### Commands and results
+
+| Command | Result |
+|---|---|
+| gitleaks 8.21.2 (`git` mode, full history, in Docker) | no leaks found |
+| actionlint (Docker) | clean |
+| mermaid-cli on the README diagram | renders |
+
+Known leftovers: 11 lint warnings (unused imports in pages); `seed-demo.ts` prints a Node `MODULE_TYPELESS_PACKAGE_JSON` warning (harmless).
+
+### What the user must do
+
+1. Vercel: Add New → Project → import `squidchemistry/Rivision`, production branch `demo-ready` (or merge it into `main` first).
+2. Database: Vercel Storage → Neon (adds `DATABASE_URL`), or a Render Postgres. Set `DIRECT_URL` to the unpooled URL (see `.env.example`).
+3. Environment variables: `NEXTAUTH_SECRET` (`openssl rand -base64 32`), `NEXTAUTH_URL` (the Vercel URL), `GROQ_API_KEY` (or `DEMO_MODE=true` for a key-free demo), `APP_TIMEZONE`, and optionally `NEXT_PUBLIC_PAYMENT_*`.
+4. Redeploy, then open `/api/ready`: expect `ok: true`, `database: ok`.
+5. Demo data on the hosted database: run `npm run db:seed-demo` locally with the production `DATABASE_URL`, and set `DEMO_PASSWORD` first so the passwords are not the public defaults.
